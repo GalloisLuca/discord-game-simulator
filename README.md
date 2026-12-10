@@ -71,7 +71,7 @@ Then open `http://127.0.0.1:8787`.
 - **Game is installed** (real manifest with `StateFlags` bit 4): Discord cross-checks the registered install path, so a fake manifest in another library is ignored. The app writes a dummy named `<exe>_sim.exe` **next to the real binary** (never overwriting it) and runs it from there.
 - **Game is not installed anywhere**: the app writes a fake manifest into the main library (the minimal `StateFlags 4` format that the community verified on r/DiscordQuests) and runs a dummy named exactly like the real exe from `steamapps/common/<game>/` in that same library.
 
-Game metadata (install dir, exe path) comes from Steam's public APIs — no key or credentials required. For games whose Steam launch entry is a protocol (EA App titles like **EA SPORTS FC 27**, whose launch is `steam2ea://…` rather than an `.exe`), the real exe name isn't in any public API — the app uses a small table of verified names (e.g. `fc27.exe`) and falls back to a sensible guess otherwise.
+Game metadata (install dir, exe path) comes from Steam's public APIs — no key or credentials required. Two things are *not* taken from the launch entry, because they are not what Discord matches: for games whose Steam launch entry is a protocol (EA App titles like **EA SPORTS FC 27**, whose launch is `steam2ea://…` rather than an `.exe`), the real exe name isn't in any public API — the app uses a small table of verified names (e.g. `fc27.exe`) and falls back to a sensible guess otherwise. And when the launch entry points at a **launcher** instead of the game itself, the verified binary wins: **Marathon** launches through `MarathonLauncher.exe`, but the process Discord has to see is `Marathon\Marathon.exe` — a dummy named after the launcher runs fine and is never detected.
 
 **Some games need a restart.** Community reports (and a real-machine test of FC 27) show that some titles only start accruing quest time **after Steam and Discord are fully restarted** with the fake manifest in place. The app has a **"↻ Restart Steam & Discord"** button in the green Steam box for exactly that: if the quest doesn't move within ~30 seconds, click it — it kills and relaunches both apps (you'll drop out of any voice channel), and the dummy process keeps running throughout.
 
@@ -114,6 +114,14 @@ Windows Security → Virus & threat protection → Manage settings → **Exclusi
 - Make sure **Activity Privacy** → *Share detected activities with others* is **on** for the logged-in account.
 - Wait ~10–15 seconds after launching before checking — Discord polls the process list on an interval.
 
+**A Steam game is never detected — no "Playing" at all, quest frozen**
+The dummy is named after Steam's *launch* entry, which for some games is a launcher
+rather than the game itself (Marathon launches `MarathonLauncher.exe`, but the
+process Discord looks for is `Marathon.exe`). Discord matches the game binary, so a
+launcher-named dummy is invisible to it. Add the real binary name to
+`STEAM_KNOWN_EXES` (top of the Steam section) — the console prints the exact path
+it wrote, so one look tells you which name was used.
+
 **A Steam game (badge "Steam") is greyed out**
 The app couldn't find Steam. Install it (or start it once so the registry entry exists) and refresh the page. The green **Steam detected** box at the top of the page shows where Steam was found — a Steam game only needs Steam to be installed, not the game itself.
 
@@ -149,6 +157,94 @@ discord-game-simulator/
 ```
 
 The HTML UI and the dummy `.exe` are inlined into `discord-game-simulator.js` as string constants, so the app is genuinely a single file. The `.exe` is built from that same file with `pkg` (Node SEA), embedding the Node runtime so the target machine needs nothing installed.
+
+---
+
+## Rebuilding the `.exe`
+
+`dist/DiscordGameSimulator.exe` is not maintained by hand: it is `discord-game-simulator.js`
+packed by [`@yao-pkg/pkg`](https://github.com/yao-pkg/pkg) with the Node runtime embedded.
+**A change to the script does not reach the prebuilt exe** — rebuild it, or run from source.
+
+```bash
+npm i -g @yao-pkg/pkg                                    # once
+cd discord-game-simulator
+pkg discord-game-simulator.js --targets node22-win-x64 --no-bytecode --public \
+    --output dist/DiscordGameSimulator.exe
+```
+
+- **`--no-bytecode --public` are not optional** — without them the exe is built and looks fine,
+  then dies the moment it is launched. See *Why those two flags* below.
+- The build host can be any OS — this cross-compiles `win-x64`. The first run downloads the
+  base Node binary for that target, so it needs network access.
+- Keep `node22` in `--targets`: the committed build embeds Node `v22.x`.
+- No `package.json` and no assets to list: the UI and the dummy `.exe` are inlined in the
+  script, so that one command produces the whole app (~58 MB).
+
+### Why those two flags
+
+pkg compiles a V8 bytecode cache with the V8 of the Node that **runs pkg**, and embeds that cache
+in a binary carrying the prebuilt Node runtime it downloaded — two different V8 builds. A
+patch-level gap is enough to break it; building on Node `22.23.3` for the `22.23.5` prebuilt
+produces an exe that crashes before it ever listens:
+
+```
+Error: [pkg] V8 rejected the bytecode cache for C:\snapshot\discord-game-simulator\discord-game-simulator.js
+```
+
+Exit code 1, nothing on the port, no window to read — from the user's side that is just
+*"I double-clicked and nothing happens"*. `--no-bytecode` ships the script as plain JS instead,
+which removes the build-host/runtime coupling for good. The only costs: 245 KB of JS parsed at
+startup instead of precompiled bytecode, and a source readable in the binary — harmless here,
+since the file holds no secret. (Size is not a cost: the plain-source build measured 57,888,415
+bytes against 57,942,809 for the bytecode one.)
+
+`--public` is what makes that possible: pkg only keeps a file's source in the archive when it is
+marked public, so with bytecode off and a private toplevel file it refuses to build at all
+(`--no-bytecode and no source breaks final executable`).
+
+### Before building — bump **both** version constants
+
+`VERSION` (served by `/api/health`) and `UI_VERSION` (baked into `UI_HTML`) must hold the
+**same** value: one process serves both, and the page flags *"Stale server detected"* whenever
+they differ. Bumping only the server one makes every fresh page cry wolf.
+
+```bash
+grep -oE "const (UI_)?VERSION = '[^']+'" discord-game-simulator.js   # two lines, same value
+```
+
+### After building — check the payload, then smoke-test on Windows
+
+With `--no-bytecode` the script sits in the PE as plain text, so any literal unique to your
+change is greppable — and its absence from an older build is what proves the payload moved:
+
+```bash
+python3 -c "print(open('dist/DiscordGameSimulator.exe','rb').read().count(b'2026-12-10-1'))"
+```
+
+Compare what the server answers with what the page carries, from source:
+
+```bash
+node discord-game-simulator.js &                              # binds 127.0.0.1:8787
+curl -s localhost:8787/api/health                             # "version":"…"
+curl -s localhost:8787/ | grep -o "UI_VERSION = '[^']*'"      # same value
+```
+
+**That is not enough: a build can pass both checks above and still die on Windows** (that is
+exactly how the bytecode bug shipped). The exe must be run — on Windows, detached, with its
+output captured, because a failed start shows nothing:
+
+```cmd
+powershell -NoProfile -Command "Start-Process -FilePath '<repo>\dist\DiscordGameSimulator.exe' -WorkingDirectory '<repo>\dist' -RedirectStandardOutput out.log -RedirectStandardError err.log -WindowStyle Hidden"
+timeout /t 6
+netstat -ano | findstr :8787                                   :: LISTENING, with that PID
+type out.log & type err.log                                    :: running at http://… / empty
+taskkill /IM DiscordGameSimulator.exe                          :: when done testing
+```
+
+A healthy start prints `Discord Game Simulator running at http://…` and the port listens; a dead
+build leaves `err.log` holding the crash and the port free. The exe is unsigned — SmartScreen
+warns on first run (**More info → Run anyway**).
 
 ---
 
