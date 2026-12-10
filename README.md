@@ -73,6 +73,17 @@ Then open `http://127.0.0.1:8787`.
 
 Game metadata (install dir, exe path) comes from Steam's public APIs — no key or credentials required. Two things are *not* taken from the launch entry, because they are not what Discord matches: for games whose Steam launch entry is a protocol (EA App titles like **EA SPORTS FC 27**, whose launch is `steam2ea://…` rather than an `.exe`), the real exe name isn't in any public API — the app uses a small table of verified names (e.g. `fc27.exe`) and falls back to a sensible guess otherwise. And when the launch entry points at a **launcher** instead of the game itself, the verified binary wins: **Marathon** launches through `MarathonLauncher.exe`, but the process Discord has to see is `Marathon\Marathon.exe` — a dummy named after the launcher runs fine and is never detected.
 
+**Naming a game yourself, without rebuilding.** The verified names ship inside the script (and therefore inside the `.exe`), which would make every new game a rebuild. They can also be supplied at runtime through `~/.discord-game-sim/exe-overrides.json` — next to the fake games, never inside the app folder, so replacing the `.exe` cannot erase it:
+
+```json
+{
+  "3065800": "Marathon.exe",
+  "4080220": "fc27.exe"
+}
+```
+
+Keys are Steam appids (anything else is ignored), values are the exe name Discord looks for. The file is read **once at startup** and wins over the built-in table; restart the app after editing it. A missing file is created with a `_readme` reminder, and a malformed one is logged and ignored — the built-in names still apply. The console prints how many names it loaded, and the page shows the file in the green Steam box.
+
 **Some games need a restart.** Community reports (and a real-machine test of FC 27) show that some titles only start accruing quest time **after Steam and Discord are fully restarted** with the fake manifest in place. The app has a **"↻ Restart Steam & Discord"** button in the green Steam box for exactly that: if the quest doesn't move within ~30 seconds, click it — it kills and relaunches both apps (you'll drop out of any voice channel), and the dummy process keeps running throughout.
 
 All of this is verified on a real machine: in every passing case the quest ring progresses, and everything the app writes (dummy, fake manifest, created folders) is removed when the session ends.
@@ -118,9 +129,10 @@ Windows Security → Virus & threat protection → Manage settings → **Exclusi
 The dummy is named after Steam's *launch* entry, which for some games is a launcher
 rather than the game itself (Marathon launches `MarathonLauncher.exe`, but the
 process Discord looks for is `Marathon.exe`). Discord matches the game binary, so a
-launcher-named dummy is invisible to it. Add the real binary name to
-`STEAM_KNOWN_EXES` (top of the Steam section) — the console prints the exact path
-it wrote, so one look tells you which name was used.
+launcher-named dummy is invisible to it. The console prints the exact path the app
+wrote, so one look tells you which name was used — then give it the right one in
+`~/.discord-game-sim/exe-overrides.json` (see *Naming a game yourself*) and restart
+the app; no rebuild needed.
 
 **A Steam game (badge "Steam") is greyed out**
 The app couldn't find Steam. Install it (or start it once so the registry entry exists) and refresh the page. The green **Steam detected** box at the top of the page shows where Steam was found — a Steam game only needs Steam to be installed, not the game itself.
